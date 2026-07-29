@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
+import { requireSession, requireRole } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = requireSession(req);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const { id } = await params;
     const [item] = await sql`
@@ -33,13 +36,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = requireRole(req, ['admin', 'manager', 'storekeeper']);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const { id } = await params;
     const body = await req.json();
     const {
       code, name, description, category_id, supplier_id,
       unit, unit_cost, reorder_point, reorder_qty,
-      location, abc_class, user_id,
+      location, abc_class,
     } = body;
 
     const [row] = await sql`
@@ -56,7 +61,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     await sql`
       INSERT INTO audit_logs (user_id, action, entity, entity_id, details)
-      VALUES (${user_id || null}, 'update_item', 'item', ${row.id}, ${'Updated item ' + row.code})
+      VALUES (${auth.session.id}, 'update_item', 'item', ${row.id}, ${'Updated item ' + row.code})
     `;
 
     return NextResponse.json({ item: row });
@@ -67,10 +72,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = requireRole(req, ['admin', 'manager', 'storekeeper']);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const { id } = await params;
-    const url = new URL(req.url);
-    const userId = url.searchParams.get('user_id');
     const [item] = await sql`SELECT * FROM items WHERE id = ${parseInt(id)}`;
     if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
@@ -83,7 +88,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     await sql`DELETE FROM items WHERE id = ${parseInt(id)}`;
     await sql`
       INSERT INTO audit_logs (user_id, action, entity, entity_id, details)
-      VALUES (${userId ? parseInt(userId) : null}, 'delete_item', 'item', ${parseInt(id)}, ${'Deleted item ' + item.code})
+      VALUES (${auth.session.id}, 'delete_item', 'item', ${parseInt(id)}, ${'Deleted item ' + item.code})
     `;
 
     return NextResponse.json({ ok: true });

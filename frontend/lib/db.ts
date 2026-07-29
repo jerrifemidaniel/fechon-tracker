@@ -6,6 +6,17 @@ if (!process.env.DATABASE_URL) {
 
 export const sql = neon(process.env.DATABASE_URL);
 
+/** Generates a PO number, retrying on the rare collision instead of trusting a single random draw. */
+export async function generatePoNumber(): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = 'PO-' + Math.floor(10000 + Math.random() * 89999);
+    const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM purchase_orders WHERE po_number = ${candidate}`;
+    if (n === 0) return candidate;
+  }
+  // Extremely unlikely fallback: timestamp-suffixed, effectively unique.
+  return 'PO-' + Date.now().toString().slice(-9);
+}
+
 export type Role = 'admin' | 'manager' | 'storekeeper' | 'procurement' | 'viewer';
 
 export interface User {

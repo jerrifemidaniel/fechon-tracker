@@ -47,6 +47,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const handleLogout = () => {
+    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setSession(null);
     router.replace('/');
   };

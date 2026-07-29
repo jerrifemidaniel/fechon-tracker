@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import AppShell, { PageHeader } from '@/components/AppShell';
-import { IDownload, IChart, IClock } from '@/components/Icons';
+import { IDownload, IChart, IClock, ITrendUp } from '@/components/Icons';
 import { ngn, num, dateFmt } from '@/lib/format';
 
 interface TopItem { id: number; code: string; name: string; unit: string; total_qty: number; total_value: number; }
@@ -10,16 +10,24 @@ interface ABC { abc_class: string; items: number; total_value: number; }
 interface Monthly { month: string; in_qty: number; out_qty: number; transactions: number; }
 interface SlowMover { id: number; code: string; name: string; unit: string; current_stock: number; tied_value: number; last_movement: string | null; }
 interface SupplierPerf { name: string; rating: number; deliveries: number; total_value: number; }
+interface Forecast {
+  itemId: number; code: string; name: string; unit: string;
+  currentStock: number; reorderPoint: number; dailyRate: number;
+  trend: 'rising' | 'falling' | 'flat'; daysOfStockLeft: number | null;
+  suggestedReorderPoint: number; reorderPointLooksLow: boolean;
+}
 
 export default function ReportsPage() {
   const [data, setData] = useState<{
     topItems: TopItem[]; abc: ABC[]; monthlyTrend: Monthly[];
     slowMovers: SlowMover[]; supplierPerf: SupplierPerf[];
   } | null>(null);
+  const [forecast, setForecast] = useState<{ forecasts: Forecast[]; methodology: { windowDays: number; leadTimeDays: number } } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     fetch('/api/reports').then(r => r.json()).then(d => { setData(d); setLoading(false); });
+    fetch('/api/forecast').then(r => r.json()).then(d => setForecast(d)).catch(() => {});
   }, []);
 
   const exportCSV = (rows: Record<string, unknown>[], filename: string) => {
@@ -56,6 +64,66 @@ export default function ReportsPage() {
         </div>
         <MonthlyChart data={data.monthlyTrend} />
       </div>
+
+      {/* Demand Forecast */}
+      {forecast && forecast.forecasts.length > 0 && (
+        <div className="card mb-5">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="font-semibold flex items-center gap-2"><ITrendUp size={16}/>Demand Forecast &amp; Reorder Suggestions</h3>
+              <p className="text-xs text-[var(--muted)] mt-0.5">
+                Projected from the last {forecast.methodology.windowDays} days of stock-out activity &middot; assumes a {forecast.methodology.leadTimeDays}-day supplier lead time
+              </p>
+            </div>
+            <button onClick={() => exportCSV(forecast.forecasts as unknown as Record<string, unknown>[], 'demand-forecast.csv')} className="btn btn-secondary text-xs"><IDownload size={14}/>Export CSV</button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Item</th>
+                  <th>Trend</th>
+                  <th className="text-right">Projected Daily Use</th>
+                  <th className="text-right">Days of Stock Left</th>
+                  <th className="text-right">Reorder Point (current &rarr; suggested)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {forecast.forecasts.slice(0, 10).map(f => (
+                  <tr key={f.itemId}>
+                    <td className="font-mono text-xs">{f.code}</td>
+                    <td className="font-medium">{f.name}</td>
+                    <td>
+                      <span className={`badge ${f.trend === 'rising' ? 'badge-amber' : f.trend === 'falling' ? 'badge-blue' : 'badge-gray'}`}>
+                        {f.trend}
+                      </span>
+                    </td>
+                    <td className="text-right font-mono">{num(f.dailyRate)} {f.unit}/day</td>
+                    <td className="text-right font-mono">
+                      {f.daysOfStockLeft === null ? (
+                        <span className="text-[var(--muted)]">&mdash;</span>
+                      ) : (
+                        <span className={f.daysOfStockLeft <= 14 ? 'text-[var(--danger)] font-semibold' : ''}>
+                          {f.daysOfStockLeft} days
+                        </span>
+                      )}
+                    </td>
+                    <td className="text-right font-mono">
+                      {num(f.reorderPoint)}
+                      {' → '}
+                      <span className={f.reorderPointLooksLow ? 'text-[var(--warning)] font-semibold' : ''}>{num(f.suggestedReorderPoint)}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-[var(--muted)] mt-3">
+            Suggested reorder point is the projected daily consumption rate multiplied by the assumed lead time. Items where this exceeds the current reorder point are highlighted, since the current setting may no longer match actual usage.
+          </p>
+        </div>
+      )}
 
       {/* ABC Analysis */}
       <div className="grid lg:grid-cols-2 gap-5 mb-5">

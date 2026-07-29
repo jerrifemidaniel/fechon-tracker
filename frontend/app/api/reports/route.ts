@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
+import { requireRole } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = requireRole(req, ['admin', 'manager', 'procurement']);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     // Top consumed items
     const topItems = await sql`

@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
+import { requireSession } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = requireSession(req);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const categories = await sql`SELECT id, name FROM categories ORDER BY name`;
     const suppliers = await sql`SELECT id, name FROM suppliers ORDER BY name`;

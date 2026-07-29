@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
+import { requireSession } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = requireSession(req);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const [itemCount] = await sql`SELECT COUNT(*)::int AS n FROM items`;
     const [totalValueRow] = await sql`SELECT COALESCE(SUM(current_stock * unit_cost), 0)::float AS v FROM items`;

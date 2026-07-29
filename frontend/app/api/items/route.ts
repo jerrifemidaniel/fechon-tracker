@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
+import { requireSession, requireRole } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
+  const auth = requireSession(req);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const { searchParams } = new URL(req.url);
     const q = searchParams.get('q') || '';
@@ -60,12 +63,14 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const auth = requireRole(req, ['admin', 'manager', 'storekeeper']);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const body = await req.json();
     const {
       code, name, description, category_id, supplier_id,
       unit, unit_cost, current_stock, reorder_point, reorder_qty,
-      location, abc_class, user_id,
+      location, abc_class,
     } = body;
 
     if (!code || !name || !unit) {
@@ -81,7 +86,7 @@ export async function POST(req: Request) {
 
     await sql`
       INSERT INTO audit_logs (user_id, action, entity, entity_id, details)
-      VALUES (${user_id || null}, 'create_item', 'item', ${row.id}, ${'Created item ' + code + ' — ' + name})
+      VALUES (${auth.session.id}, 'create_item', 'item', ${row.id}, ${'Created item ' + code + ' — ' + name})
     `;
 
     return NextResponse.json({ item: row });

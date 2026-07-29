@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
+import { requireSession, requireRole } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = requireSession(req);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const rows = await sql`
       SELECT p.*,
@@ -23,8 +26,10 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const auth = requireRole(req, ['admin', 'manager']);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
-    const { code, name, client, location, manager, status, start_date, end_date, budget, user_id } = await req.json();
+    const { code, name, client, location, manager, status, start_date, end_date, budget } = await req.json();
     if (!code || !name) return NextResponse.json({ error: 'Code and name required' }, { status: 400 });
     const [row] = await sql`
       INSERT INTO projects (code, name, client, location, manager, status, start_date, end_date, budget)
@@ -32,7 +37,7 @@ export async function POST(req: Request) {
               ${start_date || null}, ${end_date || null}, ${budget || null})
       RETURNING *
     `;
-    await sql`INSERT INTO audit_logs (user_id, action, entity, entity_id, details) VALUES (${user_id || null}, 'create_project', 'project', ${row.id}, ${'Created project ' + code})`;
+    await sql`INSERT INTO audit_logs (user_id, action, entity, entity_id, details) VALUES (${auth.session.id}, 'create_project', 'project', ${row.id}, ${'Created project ' + code})`;
     return NextResponse.json({ project: row });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });

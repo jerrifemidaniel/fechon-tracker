@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
-import { sql } from '@/lib/db';
+import { sql, generatePoNumber } from '@/lib/db';
+import { requireSession, requireRole } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
+  const auth = requireSession(req);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
   try {
     const { searchParams } = new URL(req.url);
     const type = searchParams.get('type');
@@ -54,9 +57,12 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const auth = requireRole(req, ['admin', 'manager', 'storekeeper']);
+  if (auth.error) return NextResponse.json({ error: auth.error.message }, { status: auth.error.status });
+  const userId = auth.session.id;
   try {
     const body = await req.json();
-    const { item_id, type, quantity, project_id, supplier_id, user_id, reference, notes, unit_cost } = body;
+    const { item_id, type, quantity, project_id, supplier_id, reference, notes, unit_cost } = body;
 
     if (!item_id || !type || !quantity || Number(quantity) <= 0) {
       return NextResponse.json({ error: 'Item, type, and positive quantity are required' }, { status: 400 });
@@ -66,16 +72,40 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid transaction type' }, { status: 400 });
     }
 
-    // Stock-out validation
+    if (type === 'stock_out' && !project_id) {
+      return NextResponse.json({ error: 'Project is required for stock issuance' }, { status: 400 });
+    }
+
+    // Stock-out must check-and-deduct atomically in a single statement, otherwise two
+    // concurrent issuances for the same item can both pass a separate "enough stock?"
+    // check and drive current_stock negative. Postgres row-level locking on the UPDATE
+    // makes this the actual gate; a second SELECT below is only used to word the error.
+    interface ItemRow { current_stock: number; name: string; unit: string; code: string }
+    let updatedItem: ItemRow | undefined;
     if (type === 'stock_out') {
-      if (!project_id) {
-        return NextResponse.json({ error: 'Project is required for stock issuance' }, { status: 400 });
-      }
-      const [it] = await sql`SELECT current_stock, name, unit FROM items WHERE id = ${item_id}`;
-      if (!it) return NextResponse.json({ error: 'Item not found' }, { status: 404 });
-      if (Number(it.current_stock) < Number(quantity)) {
+      const [updated] = (await sql`
+        UPDATE items SET current_stock = current_stock - ${quantity}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ${item_id} AND current_stock >= ${quantity}
+        RETURNING current_stock, name, unit, code
+      `) as ItemRow[];
+      if (!updated) {
+        const [it] = (await sql`SELECT current_stock, name, unit FROM items WHERE id = ${item_id}`) as ItemRow[];
+        if (!it) return NextResponse.json({ error: 'Item not found' }, { status: 404 });
         return NextResponse.json({ error: `Insufficient stock — only ${it.current_stock} ${it.unit} of ${it.name} available` }, { status: 400 });
       }
+      updatedItem = updated;
+    } else if (type === 'stock_in') {
+      const [updated] = (await sql`
+        UPDATE items SET current_stock = current_stock + ${quantity}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ${item_id}
+        RETURNING current_stock, name, unit, code
+      `) as ItemRow[];
+      if (!updated) return NextResponse.json({ error: 'Item not found' }, { status: 404 });
+      updatedItem = updated;
+    } else {
+      const [it] = (await sql`SELECT current_stock, name, unit, code FROM items WHERE id = ${item_id}`) as ItemRow[];
+      if (!it) return NextResponse.json({ error: 'Item not found' }, { status: 404 });
+      updatedItem = it;
     }
 
     const refValue = reference || `${type === 'stock_in' ? 'GRN' : 'SIN'}-${Date.now().toString().slice(-7)}`;
@@ -83,38 +113,29 @@ export async function POST(req: Request) {
     const [tx] = await sql`
       INSERT INTO transactions (item_id, type, quantity, unit_cost, project_id, supplier_id, user_id, reference, notes, status)
       VALUES (${item_id}, ${type}, ${quantity}, ${unit_cost || null},
-              ${project_id || null}, ${supplier_id || null}, ${user_id || null},
+              ${project_id || null}, ${supplier_id || null}, ${userId},
               ${refValue}, ${notes || null}, 'completed')
       RETURNING *
     `;
 
-    // Update stock
-    if (type === 'stock_in') {
-      await sql`UPDATE items SET current_stock = current_stock + ${quantity}, updated_at = CURRENT_TIMESTAMP WHERE id = ${item_id}`;
-    } else if (type === 'stock_out') {
-      await sql`UPDATE items SET current_stock = current_stock - ${quantity}, updated_at = CURRENT_TIMESTAMP WHERE id = ${item_id}`;
-    }
-
-    // Audit log
-    const [item] = await sql`SELECT code, name FROM items WHERE id = ${item_id}`;
     await sql`
       INSERT INTO audit_logs (user_id, action, entity, entity_id, details)
-      VALUES (${user_id || null}, ${'create_' + type}, 'transaction', ${tx.id},
-              ${`${type === 'stock_in' ? 'Received' : 'Issued'} ${quantity} of ${item.code} — ${item.name}`})
+      VALUES (${userId}, ${'create_' + type}, 'transaction', ${tx.id},
+              ${`${type === 'stock_in' ? 'Received' : type === 'stock_out' ? 'Issued' : 'Adjusted'} ${quantity} of ${updatedItem.code} — ${updatedItem.name}`})
     `;
 
     // Auto-generate PO if stock falls below reorder point
     if (type === 'stock_out') {
-      const [it] = await sql`SELECT id, code, name, current_stock, reorder_point, reorder_qty, supplier_id, unit_cost FROM items WHERE id = ${item_id}`;
+      const [it] = await sql`SELECT id, supplier_id, reorder_point, reorder_qty, unit_cost, current_stock FROM items WHERE id = ${item_id}`;
       if (Number(it.current_stock) <= Number(it.reorder_point) && it.supplier_id) {
         // Check if PO already pending
         const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM purchase_orders WHERE item_id = ${item_id} AND status = 'pending'`;
         if (n === 0) {
-          const poNum = 'PO-' + Math.floor(10000 + Math.random() * 89999);
+          const poNum = await generatePoNumber();
           await sql`
             INSERT INTO purchase_orders (po_number, item_id, supplier_id, quantity, unit_cost, total_cost, status, created_by, notes)
             VALUES (${poNum}, ${item_id}, ${it.supplier_id}, ${it.reorder_qty}, ${it.unit_cost},
-                    ${Number(it.reorder_qty) * Number(it.unit_cost)}, 'pending', ${user_id || null},
+                    ${Number(it.reorder_qty) * Number(it.unit_cost)}, 'pending', ${userId},
                     ${'Auto-generated — stock dropped to ' + it.current_stock})
           `;
         }

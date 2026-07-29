@@ -27,7 +27,7 @@ Mapped directly to **Chapter 3.2.5** of the thesis:
 | **Automated Reordering & Procurement Support** | System auto-generates a pending Purchase Order whenever stock drops to or below the reorder point. Manager approval workflow → receipt updates stock automatically |
 | **Stock Issuance & Consumption Tracking** | Stock-out requires a project allocation. Insufficient-stock guards prevent over-issue. Every dispatch is logged with reference, project, user, timestamp |
 | **Inventory Audit & Cycle Counting** | Cycle-count screen compares physical stock against system records, computes variance, and writes adjustment transactions automatically |
-| **Reporting & Analytics** | ABC analysis, supplier performance, top consumed items, slow movers (90+ days), 6-month trend chart, CSV export |
+| **Reporting & Analytics** | ABC analysis, supplier performance, top consumed items, slow movers (90+ days), 6-month trend chart, demand forecasting with reorder-point suggestions, CSV export |
 | **User Access Control & Security** | Five roles (admin, manager, procurement, storekeeper, viewer) with role-based menu/action visibility. Every login and mutation lands in `audit_logs` |
 
 ---
@@ -167,11 +167,21 @@ The seed mirrors the kind of inventory Fechon actually handles:
 
 ## Project structure
 
+Logically a three-tier client-server system (see Architecture, above): the **backend**
+is `frontend/app/api/**` + `frontend/lib/{db,auth}.ts` — server-only code that runs in
+Node against Postgres and is never sent to the browser. The **frontend** is everything
+else under `frontend/app/**` (pages) and `frontend/components/**`. Both live inside one
+Next.js project rather than two separate folders/services because Next.js's App Router
+enforces that server/client boundary at the framework level (`app/api/**` route handlers
+cannot execute in or ship to the browser) — splitting them into physically separate
+projects would add a second server, CORS, and duplicated types without changing that
+existing isolation.
+
 ```
 fechon-tracker/
 ├── frontend/                  Next.js app
 │   ├── app/
-│   │   ├── api/               Server API routes (auth, items, transactions, projects, ...)
+│   │   ├── api/               Backend — server API routes (auth, items, transactions, projects, ...)
 │   │   ├── dashboard/         Main dashboard page
 │   │   ├── inventory/         Item list + detail + new
 │   │   ├── stock-in/          Goods Received Note (GRN) flow
@@ -183,8 +193,9 @@ fechon-tracker/
 │   │   ├── reports/           ABC analysis, slow movers, supplier perf
 │   │   ├── users/             User management (admin only)
 │   │   └── page.tsx           Login page
-│   ├── components/            Reusable UI (AppShell, Logo, Icons)
-│   ├── lib/                   db.ts, format.ts, session.ts
+│   ├── components/            Reusable UI (AppShell, Logo, Icons) — frontend
+│   ├── lib/                   db.ts, auth.ts (backend, server-only) · format.ts, session.ts (frontend)
+│   ├── tests/                 Automated tests (node --test) for the auth/session backend logic
 │   └── package.json
 ├── db/
 │   └── init_db.py             Schema + seed-data loader
